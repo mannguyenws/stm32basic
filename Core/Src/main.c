@@ -62,15 +62,53 @@ void toggle_green_led(void) {
   GPIOA->ODR ^= (1 << 5);  // Toggle PA5 using XOR on Output Data Register
 }
 
-// Button pressed flag (used by interrupt handler)
-volatile bool button_pressed = false;
+// State machine debounce implementation
+enum ButtonState { IDLE, DEBOUNCING, PRESSED, RELEASED };
+volatile enum ButtonState btn_state = IDLE;
+volatile uint32_t btn_timestamp = 0;
 
-// External interrupt handler for button (PC13)
-void EXTI15_10_IRQHandler(void) {
-  if (EXTI->PR & (1U << 13)) {
-    EXTI->PR = (1U << 13);      // Write 1 to Clear pending
-    EXTI->IMR &= ~(1U << 13);   // Mask (disable) interrupt
-    button_pressed = true;
+#define DEBOUNCE_MS 50
+
+// Get current system tick in milliseconds
+uint32_t get_tick(void) {
+  return HAL_GetTick();
+}
+
+void button_update(void) {  // Called every 1ms from SysTick
+  bool pin_low = !(GPIOC->IDR & (1U << 13));
+
+  switch (btn_state) {
+    case IDLE:
+      if (pin_low) {
+        btn_state = DEBOUNCING;
+        btn_timestamp = get_tick();
+      }
+      break;
+
+    case DEBOUNCING:
+      if (!pin_low) {
+        btn_state = IDLE;  // Bounce, return to IDLE
+      } else if ((get_tick() - btn_timestamp) >= DEBOUNCE_MS) {
+        btn_state = PRESSED;
+        // Button press detected! Handle event here
+        toggle_green_led();
+      }
+      break;
+
+    case PRESSED:
+      if (!pin_low) {
+        btn_state = RELEASED;
+        btn_timestamp = get_tick();
+      }
+      break;
+
+    case RELEASED:
+      if (pin_low) {
+        btn_state = PRESSED;  // Bounce when releasing
+      } else if ((get_tick() - btn_timestamp) >= DEBOUNCE_MS) {
+        btn_state = IDLE;  // Truly released
+      }
+      break;
   }
 }
 
@@ -108,12 +146,7 @@ int main(void)
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
   
-  // Enable EXTI15_10 interrupt in NVIC
-  HAL_NVIC_SetPriority(EXTI15_10_IRQn, 0, 0);
-  HAL_NVIC_EnableIRQ(EXTI15_10_IRQn);
-  
-  // Enable the PC13 interrupt in EXTI
-  EXTI->IMR |= (1U << 13);
+  // No interrupt setup needed - using polling debounce via SysTick
 
   /* USER CODE END 2 */
 
@@ -121,15 +154,7 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-    //HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5);  // Toggle LED LD2
-    //HAL_Delay(500);
-    if (button_pressed) {
-    button_pressed = false;
-    toggle_green_led();
-    HAL_Delay(50);                   // Wait for 50ms to debounce
-    EXTI->PR = (1U << 13);          // Clear any pending bits
-    EXTI->IMR |= (1U << 13);        // Re-enable interrupt
-}
+    // Button debounce will be called from SysTick every 1ms
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
